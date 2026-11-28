@@ -11,6 +11,7 @@ import type { CanvasNodeDefinition, CanvasNodeToolbarItem, CanvasPluginHost } fr
 import type { CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
 import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
 import { CanvasNodePromptPanel } from "@workbench/components/canvas/canvas-node-prompt-panel";
+import { ConfigPanel } from "@workbench/components/canvas/nodes/config";
 
 export type OpenNodePanel = { nodeId: string; signal: AbortSignal; close(): void };
 
@@ -90,8 +91,9 @@ function NodePanel({ node, definition, record, host, theme, onImageSettingsOpenC
         if (binding && !binding.signal.aborted && getNodeDefinition(node.type) === definition) onImageSettingsOpenChange(binding.signal, open);
     }, [binding, definition, node.type, onImageSettingsOpenChange]);
     if (!binding || getNodeDefinition(node.type) !== definition) return null;
-    const ctx = buildNodeContext({ ...host, closePanel: record.close }, node, theme, host.canvas.getSnapshot().viewport.k, false, binding);
     const Panel = definition.Panel;
+    // Built-in panels (prompt & config composer) run project-lifetime generation commands; keep transient view scope for custom plugin panels.
+    const ctx = buildNodeContext({ ...host, closePanel: record.close }, node, theme, host.canvas.getSnapshot().viewport.k, false, Panel && Panel !== ConfigPanel ? binding : undefined);
     if (Panel && definition.panelPresentation === "fullscreen") return <Dialog.Root open>
         <Dialog.Portal><Dialog.Content aria-describedby={undefined} data-canvas-shortcuts-ignore data-canvas-no-zoom className="fixed inset-0 z-50 bg-background text-foreground outline-none"
             onOpenAutoFocus={() => { opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}

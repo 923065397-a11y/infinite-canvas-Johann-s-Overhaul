@@ -2,7 +2,7 @@ import type { Express } from "express";
 import { z } from "zod";
 import { createParser } from "eventsource-parser";
 import { fetchChannelModels } from "@infinite-canvas/model-runtime/channels";
-import { buildModelApiUrl } from "@infinite-canvas/model-runtime/script";
+import { buildModelApiUrl, resolveModelApiBaseUrl } from "@infinite-canvas/model-runtime/script";
 import { channelsSchema, type ModelChannel } from "@infinite-canvas/shared/channels";
 import { taskSubmissionSchema, localModelRequestSchema, modelErrorMessages, ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { StorageError } from "@infinite-canvas/shared/storage-data";
@@ -80,7 +80,7 @@ export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks)
             res.json(await fetchChannelModels(channel.baseUrl, group.apiKey, input.data.format, (url) => url, signal));
         } catch (error) {
             if (signal.aborted) return;
-            if (error instanceof ModelExecutionError) return void res.status(502).json({ error: { code: error.code } });
+            if (error instanceof ModelExecutionError) return void res.status(502).json({ error: { code: error.code, ...(error.detail ? { message: error.detail } : {}) } });
             if (error instanceof Error && error.message === "MODEL_CONFIG_MISSING") return void res.status(400).json({ error: { code: "MODEL_CONFIG_MISSING" } });
             throw error instanceof StorageError ? error : new StorageError("STORAGE_UNAVAILABLE");
         }
@@ -119,10 +119,10 @@ export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks)
         try {
             const { channel, group } = await findChannelGroup(storage, groupId);
             if (!group.apiKey || !group.models.some((item) => item.name === model && item.capability === "text")) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
-            const base = channel.baseUrl.replace(/\/+$/, "");
-            const googleRoot = /\/v1(?:beta)?$/.test(base) ? base : `${base}/v1beta`;
+            const base = channel.baseUrl.trim().replace(/\/+$/, "");
+            const googleRoot = resolveModelApiBaseUrl(base, "v1beta");
             const url = protocol === "gemini" ? `${googleRoot}/models/${encodeURIComponent(model)}:${stream ? "streamGenerateContent?alt=sse" : "generateContent"}` : buildModelApiUrl(base, protocol === "responses" ? "/responses" : protocol === "anthropic" ? "/messages" : "/chat/completions");
-            const headers = protocol === "gemini" ? { "x-goog-api-key": group.apiKey } : protocol === "anthropic" ? { "x-api-key": group.apiKey, "anthropic-version": "2023-06-01" } : { Authorization: `Bearer ${group.apiKey}` };
+            const headers: Record<string, string> = protocol === "gemini" ? { "x-goog-api-key": group.apiKey } : protocol === "anthropic" ? { "x-api-key": group.apiKey, "anthropic-version": "2023-06-01" } : { Authorization: `Bearer ${group.apiKey}` };
             const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers, ...input.data.protocolHeaders }, body: JSON.stringify(protocol === "gemini" ? body : { ...body, model }), signal });
             if (!response.ok) return void res.status(response.status).type(response.headers.get("content-type") ?? "application/json").send(await response.text());
             if (!response.headers.get("content-type")?.includes("text/event-stream")) {

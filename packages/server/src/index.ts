@@ -21,6 +21,8 @@ export async function startLocalServer(options: { dataDirectory: string; web: Lo
     let tasks: ModelTasks | undefined;
     const config: ServerConfig = { url: `http://127.0.0.1:${options.port}`, mcp: options.mcp };
     const http = createServer();
+    // Long-polls (/api/models/task/changes) and SSE streams can exceed Node's default 5-minute requestTimeout.
+    http.requestTimeout = 0;
     let web: WebHost | undefined;
     let stopping: Promise<void> | undefined;
     const close = () => stopping ??= (async () => {

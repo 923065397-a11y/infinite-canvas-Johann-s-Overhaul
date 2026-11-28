@@ -58,7 +58,7 @@ export function toModelError(error: unknown, proxied?: ScriptHost["proxied"]) {
     else if (status === 404) code = "MODEL_NOT_FOUND";
     else if (status === 502) code = "MODEL_BAD_GATEWAY";
     else if (status === 503) code = "MODEL_BUSY";
-    else if (networkCode === "ECONNABORTED" || networkCode === "ETIMEDOUT") code = "MODEL_TIMEOUT";
+    else if (status === 504 || status === 522 || status === 524 || networkCode === "ECONNABORTED" || networkCode === "ETIMEDOUT") code = "MODEL_TIMEOUT";
     else if (axios.isAxiosError(error) && !error.response) code = "MODEL_NETWORK";
     return new ModelExecutionError(code, getModelErrorMessage(response?.data) ?? (axios.isAxiosError(error) ? error.message : undefined));
 }

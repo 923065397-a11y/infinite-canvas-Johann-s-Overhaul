@@ -172,6 +172,17 @@ export function readImagePreview(storageKey: string) {
     return storage.previews.getItem<Blob>(storageKey);
 }
 
+/** 清理浏览器内存中的缩略图缓存 URL（在本地图片被永久删除后调用）。 */
+export function evictImagePreview(storageKey?: string) {
+    if (!storageKey) return;
+    const url = previewUrls.get(storageKey);
+    if (!url) return;
+    previewUrls.delete(storageKey);
+    URL.revokeObjectURL(url);
+    previewRevision += 1;
+    previewListeners.forEach((listener) => listener());
+}
+
 /** 读取缩略图；缺失时用原图补建一次，别处导入的图片也能显示。 */
 export async function loadImagePreview(storageKey?: string) {
     if (!storageKey) return undefined;

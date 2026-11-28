@@ -13,6 +13,8 @@ export interface StorageInspectionAdapter {
     entries(category: string): Promise<StorageEntry[]>;
     /** 只读取已保存的业务声明，不能作为删除原文件的依据。 */
     references(resource: ArchiveResource, signal?: AbortSignal): Promise<StorageReference[]>;
+    /** 批量读取 images 或 media 中每项当前的业务引用声明。 */
+    allReferences(resourceCollection: "images" | "media", signal?: AbortSignal): Promise<Record<string, StorageReference[]>>;
     /**
      * 按需读取记录或文件；文件统一返回 Blob。
      */

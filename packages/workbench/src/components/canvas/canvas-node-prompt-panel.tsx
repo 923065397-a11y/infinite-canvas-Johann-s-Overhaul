@@ -7,22 +7,23 @@ import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { CanvasDialog } from "./canvas-dialog";
 
 import { ModelPicker } from "@workbench/components/model-picker";
-import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
+import { useConfigStore, useEffectiveConfig } from "@workbench/stores/use-config-store";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { computeMediaSize, inferMediaScale } from "@workbench/lib/media-size";
 import { getNodeDefinition } from "@workbench/lib/canvas/node-registry";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasPromptLibrary } from "./canvas-prompt-library";
-import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
+import { CanvasAudioSettingsPopover } from "./canvas-audio-settings-popover";
 import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
 import { type CanvasGenerationMode, type CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
-import type { CanvasNodeContext, ReadonlyCanvasNode } from "@infinite-canvas/plugin-sdk";
+import type { CanvasNodeContext } from "@infinite-canvas/plugin-sdk";
 import { canvasApply, nodeGenerate, nodeStop } from "@infinite-canvas/plugin-sdk/builtin";
 import { hostActions } from "@workbench/lib/canvas/host-actions";
 import { getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
+import { audioConfigPatch, buildGenerationConfig, videoConfigPatch } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { buildNodeMentionReferences } from "@workbench/lib/canvas/canvas-resource-references";
 import { applyNodeConfigPatch } from "@workbench/lib/canvas/canvas-node-factory";
 import { isNodeGenerationStopped } from "@workbench/lib/canvas/confirm-node-stop";
@@ -45,7 +46,7 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const fixedRatio = mode === "image" ? getNodeDefinition(node.type)?.useBuiltinPanel?.imageAspectRatio : undefined;
-    const nodeConfig = buildNodeConfig(globalConfig, node, mode);
+    const nodeConfig = buildGenerationConfig(globalConfig, node, mode);
     // 固定宽高比的节点只保留分辨率选择，尺寸统一按该比例换算，一次生成一张。
     const config = fixedRatio ? { ...nodeConfig, size: computeMediaSize(inferMediaScale(nodeConfig.size) === "auto" ? "2k" : inferMediaScale(nodeConfig.size), fixedRatio), count: "1" } : nodeConfig;
     const hasTextContent = mode === "text" && Boolean(node.metadata?.content);
@@ -183,42 +184,4 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
             </CanvasDialog>
         </div>
     );
-}
-
-function buildNodeConfig(globalConfig: AiConfig, node: ReadonlyCanvasNode, mode: CanvasNodeGenerationMode): AiConfig {
-    return {
-        ...globalConfig,
-        model: resolveModelForCapability(globalConfig, node.metadata?.model, mode),
-        reasoningEffort: node.metadata?.reasoningEffort || globalConfig.reasoningEffort || defaultConfig.reasoningEffort,
-        quality: node.metadata?.quality || globalConfig.quality || defaultConfig.quality,
-        size: node.metadata?.size || (mode === "video" ? globalConfig.videoSize : globalConfig.size) || defaultConfig.size,
-        videoSize: node.metadata?.size || globalConfig.videoSize || defaultConfig.videoSize,
-        background: node.metadata?.background ?? globalConfig.background ?? defaultConfig.background,
-        videoSeconds: node.metadata?.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds,
-        vquality: node.metadata?.vquality || globalConfig.vquality || defaultConfig.vquality,
-        videoGenerateAudio: node.metadata?.generateAudio || globalConfig.videoGenerateAudio || defaultConfig.videoGenerateAudio,
-        videoWatermark: node.metadata?.watermark || globalConfig.videoWatermark || defaultConfig.videoWatermark,
-        videoMode: node.metadata?.videoMode || globalConfig.videoMode || defaultConfig.videoMode,
-        audioVoice: node.metadata?.audioVoice || globalConfig.audioVoice || defaultConfig.audioVoice,
-        audioFormat: node.metadata?.audioFormat || globalConfig.audioFormat || defaultConfig.audioFormat,
-        audioSpeed: node.metadata?.audioSpeed || globalConfig.audioSpeed || defaultConfig.audioSpeed,
-        audioInstructions: node.metadata?.audioInstructions || globalConfig.audioInstructions || defaultConfig.audioInstructions,
-        count: String(node.metadata?.count || (mode === "image" ? globalConfig.canvasImageCount || globalConfig.count : globalConfig.count) || defaultConfig.count),
-    };
-}
-
-function videoConfigPatch(key: keyof AiConfig, value: string) {
-    if (key === "videoSize") return { size: value };
-    if (key === "videoSeconds") return { seconds: value };
-    if (key === "videoGenerateAudio") return { generateAudio: value };
-    if (key === "videoWatermark") return { watermark: value };
-    if (key === "videoMode") return { videoMode: value };
-    return { [key]: value };
-}
-
-function audioConfigPatch(key: CanvasAudioSettingKey, value: string) {
-    if (key === "audioVoice") return { audioVoice: value };
-    if (key === "audioFormat") return { audioFormat: value };
-    if (key === "audioSpeed") return { audioSpeed: value };
-    return { audioInstructions: value };
 }

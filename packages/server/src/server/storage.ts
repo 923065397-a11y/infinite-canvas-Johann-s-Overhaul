@@ -1,4 +1,4 @@
-import express, { type Express, type Response } from "express";
+import express, { type Express, type Request, type Response } from "express";
 import type { FileHandle } from "node:fs/promises";
 import { z } from "zod";
 import type { WebSocket } from "ws";
@@ -15,6 +15,7 @@ const syncWriteSchema = z.object({ expected: z.string().regex(/^[a-f0-9]{64}$/).
 const workSyncWriteSchema = syncWriteSchema.extend({ next: workSyncRecordSchema });
 const chatSyncWriteSchema = syncWriteSchema.extend({ next: chatSyncRecordSchema });
 const chatDeletionSchema = z.object({ next: chatSyncRecordSchema, clientId: z.string() }).strict();
+const resourceRefCollectionSchema = z.enum(["images", "media"]);
 
 async function sendAsset(res: Response, asset: { handle: FileHandle; mime: string }) {
     try {
@@ -34,6 +35,22 @@ function assetCollection(collection: string) {
     return collection;
 }
 
+async function respondAbortable<T>(req: Request, res: Response, task: (signal: AbortSignal) => Promise<T>) {
+    const controller = new AbortController();
+    const close = () => controller.abort();
+    req.once("close", close);
+    res.once("close", close);
+    try {
+        const result = await task(controller.signal);
+        if (!controller.signal.aborted) res.json(result);
+    } catch (error) {
+        if (!controller.signal.aborted) throw error;
+    } finally {
+        req.off("close", close);
+        res.off("close", close);
+    }
+}
+
 export function mountStorage(app: Express, storage: FsStorage) {
     app.post("/api/archive/install", async (req, res) => {
         const clientId = req.headers["x-canvas-client-id"];
@@ -49,15 +66,12 @@ export function mountStorage(app: Express, storage: FsStorage) {
     app.get("/api/storage-inspection/references", async (req, res) => {
         const parsed = archiveResourceSchema.safeParse(req.query);
         if (!parsed.success) throw new StorageError("STORAGE_INVALID");
-        const controller = new AbortController();
-        const close = () => controller.abort();
-        res.once("close", close);
-        try {
-            const references = await storage.inspectReferences(parsed.data, controller.signal);
-            if (!controller.signal.aborted) res.json(references);
-        } catch (error) {
-            if (!controller.signal.aborted) throw error;
-        } finally { res.off("close", close); }
+        await respondAbortable(req, res, (signal) => storage.inspectReferences(parsed.data, signal));
+    });
+    app.get("/api/storage-inspection/:collection/references", async (req, res) => {
+        const parsed = resourceRefCollectionSchema.safeParse(req.params.collection);
+        if (!parsed.success) throw new StorageError("STORAGE_INVALID");
+        await respondAbortable(req, res, (signal) => storage.inspectResourceReferences(parsed.data, signal));
     });
     app.get("/api/storage-inspection/images/:key/preview", async (req, res) => {
         const preview = await storage.inspectImagePreview(req.params.key);

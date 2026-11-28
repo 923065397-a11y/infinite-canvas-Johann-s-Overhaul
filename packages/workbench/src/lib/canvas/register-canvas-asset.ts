@@ -1,9 +1,12 @@
 import type { ReadonlyCanvasNode } from "@infinite-canvas/plugin-sdk";
 import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
+import { shouldAutoRegisterCanvasAsset } from "@workbench/lib/asset-utils";
 import { registerMediaAsset } from "@workbench/stores/use-asset-store";
+import { useConfigStore } from "@workbench/stores/use-config-store";
 
-/** 画布节点上的媒体文件进入资产库，删除画布或生成记录后资产仍保留。 */
+/** 画布节点上的媒体文件进入资产库，受偏好设置开关控制。 */
 export async function registerCanvasNodeAsset(node: ReadonlyCanvasNode, source = "画布") {
+    if (!shouldAutoRegisterCanvasAsset(source, useConfigStore.getState().config)) return;
     if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) return;
     const metadata = node.metadata;
     if (!metadata?.storageKey && !metadata?.content) return;

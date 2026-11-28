@@ -25,7 +25,7 @@ import { requestAudioGeneration } from "@workbench/services/api/audio";
 import { createVideoGenerationTask, isVideoTaskFailed, resolveGeneratedVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
 import type { UploadedFile } from "@workbench/services/file-storage";
 import { useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
-import { useAssetStore } from "@workbench/stores/use-asset-store";
+import { registerMediaAssetWithStatus, registerTextAssetWithStatus, type AssetRegistrationResult } from "@workbench/stores/use-asset-store";
 import { getDataUrlByteSize } from "@workbench/lib/image-utils";
 import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
 import { audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@workbench/lib/canvas/canvas-node-factory";
@@ -45,6 +45,26 @@ const NODE_STATUS_IDLE = "idle" as const;
 const NODE_STATUS_LOADING = "loading" as const;
 const NODE_STATUS_SUCCESS = "success" as const;
 const NODE_STATUS_ERROR = "error" as const;
+const HISTORY_ABORT = "history-change";
+
+function resetCanceledGenerationNode(node: CanvasNodeData): CanvasNodeData {
+    if (node.metadata?.tasks?.length || node.metadata?.status !== NODE_STATUS_LOADING) return node;
+    const hasCompleted = node.metadata.images?.length
+        ? node.metadata.images.some((image) => image.status === NODE_STATUS_SUCCESS)
+        : node.metadata.texts?.length
+            ? node.metadata.texts.some((text) => text.status === NODE_STATUS_SUCCESS)
+            : Boolean(node.metadata.storageKey || node.metadata.content);
+    return {
+        ...node,
+        metadata: {
+            ...node.metadata,
+            status: hasCompleted ? NODE_STATUS_SUCCESS : NODE_STATUS_IDLE,
+            errorDetails: undefined,
+            images: node.metadata.images?.map((image) => (image.status === NODE_STATUS_LOADING ? { ...image, status: NODE_STATUS_ERROR, errorDetails: "请求已取消" } : image)),
+            texts: node.metadata.texts?.map((text) => (text.status === NODE_STATUS_LOADING ? { ...text, status: NODE_STATUS_ERROR, errorDetails: "请求已取消" } : text)),
+        },
+    };
+}
 
 function generationErrorMessage(error: unknown) {
     console.error("[canvas] node generation", error);
@@ -85,7 +105,6 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
     const effectiveConfig = useEffectiveConfig();
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
-    const addAsset = useAssetStore((state) => state.addAsset);
     const projectId = session.projectId;
     const nodesRef = useMemo(() => ({ get current() { return session.getSnapshot().nodes; } }), [session]);
     const connectionsRef = useMemo(() => ({ get current() { return session.getSnapshot().connections; } }), [session]);
@@ -145,7 +164,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
     useEffect(() => session.on("document.committed", (event) => {
         if (event.operation === "transact" && !event.removedNodeIds?.length) return;
         for (const request of generationRequestsRef.current.values()) {
-            if (event.operation === "undo" || event.operation === "redo") request.controller.abort();
+            if (event.operation === "undo" || event.operation === "redo") request.controller.abort(new DOMException(HISTORY_ABORT, "AbortError"));
             else if (request.mediaTarget && request.mediaTarget.revision < event.revision && event.removedNodeIds?.some((id) => id === request.targetNodeId || id === request.originNodeId)) {
                 request.controller.abort(new PluginError("PLUGIN_INACTIVE"));
             }
@@ -163,6 +182,19 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         generationRequestsRef.current.delete(targetNodeId);
         return true;
     }, []);
+
+    const clearCanceledNodes = useCallback((nodeIds: Iterable<string>) => {
+        if (session.signal.aborted) return;
+        const ids = nodeIds instanceof Set ? nodeIds : new Set(nodeIds);
+        if (!ids.size || !session.getSnapshot().nodes.some((node) => ids.has(node.id) && !node.metadata?.tasks?.length && node.metadata?.status === NODE_STATUS_LOADING)) return;
+        setGenerationNodes((prev) => prev.map((node) => (ids.has(node.id) ? resetCanceledGenerationNode(node) : node)));
+    }, [session, setGenerationNodes]);
+
+    const cleanupCanceledGeneration = useCallback((controller: AbortController, nodeIds: Iterable<string>) => {
+        const reason = controller.signal.reason;
+        if (reason instanceof DOMException && (reason.message === "task-stop" || reason.message === HISTORY_ABORT)) return;
+        clearCanceledNodes(nodeIds);
+    }, [clearCanceledNodes]);
 
     const releaseWebSubmission = useCallback((nodeId: string, submissionId: string) => {
         if (session.signal.aborted || session.getSnapshot().nodes.find((node) => node.id === nodeId)?.metadata?.webVideoSubmissionId !== submissionId) return;
@@ -298,19 +330,12 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 if (session.signal.aborted) return;
                 setRunningNodeId((current) => current !== null && finished.has(current) ? null : current);
                 if (!ids.size || historyChanged) return;
-                setGenerationNodes((prev) => prev.map((node) => {
-                    if (!ids.has(node.id) || node.metadata?.tasks?.length || node.metadata?.status !== NODE_STATUS_LOADING) return node;
-                    return { ...node, metadata: {
-                        ...node.metadata, status: NODE_STATUS_IDLE, errorDetails: undefined,
-                        images: node.metadata.images?.map((image) => image.status === NODE_STATUS_LOADING ? { ...image, status: NODE_STATUS_ERROR, errorDetails: "请求已取消" } : image),
-                        texts: node.metadata.texts?.map((text) => text.status === NODE_STATUS_LOADING ? { ...text, status: NODE_STATUS_ERROR, errorDetails: "请求已取消" } : text),
-                    } };
-                }));
+                clearCanceledNodes(ids);
             }, original);
         } finally {
             unsubscribe();
         }
-    }, [session, setGenerationNodes, releaseWebSubmission, task.stop]);
+    }, [session, clearCanceledNodes, releaseWebSubmission, task.stop]);
 
 
     useEffect(() => {
@@ -375,6 +400,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 const controller = startGenerationRequest(nodeId, nodeId, nodeId, new AbortController(), AbortSignal.any([commandContext.signal, context.signal]));
                 generationRequestsRef.current.get(nodeId)!.mediaTarget = { type: sourceNode.type, revision: session.getSnapshot().revision };
                 let accepted = false;
+                let canceled = false;
                 try {
                     await commitCanvas([{ type: "update_node", id: nodeId, metadata: { mediaKind: "image", prompt: scene, status: NODE_STATUS_LOADING, errorDetails: undefined } }]);
                     const refs = context.referenceImages;
@@ -389,13 +415,18 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                     if (!applied) throw new PluginError("PLUGIN_INACTIVE");
                     if (panel && getNodeDefinition(sourceNode.type) === definition) panel.close();
                 } catch (error) {
-                    if (!accepted && !controller.signal.aborted && !isGenerationCanceled(error) && getNodeDefinition(sourceNode.type) === definition) {
+                    canceled = controller.signal.aborted || isGenerationCanceled(error);
+                    if (!accepted && !canceled && getNodeDefinition(sourceNode.type) === definition) {
                         const errorDetails = generationErrorMessage(error);
                         setGenerationNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } } : node)));
                     }
                     throw error;
                 } finally {
-                    if (finishGenerationRequest(nodeId, controller)) setRunningNodeId((current) => current === nodeId ? null : current);
+                    const finished = finishGenerationRequest(nodeId, controller);
+                    if (finished) {
+                        setRunningNodeId((current) => current === nodeId ? null : current);
+                        if (canceled && !accepted) cleanupCanceledGeneration(controller, [nodeId]);
+                    }
                 }
                 return;
             }
@@ -427,6 +458,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 controller.signal.throwIfAborted();
             };
             let resultAccepted = false;
+            let canceled = false;
             try {
                 if (!effectivePrompt && (mode === "audio" || mode === "text" && !generationContext.referenceImages.length)) throw new PluginError("PLUGIN_OPERATION_FAILED");
                 if (mode === "image") {
@@ -440,11 +472,12 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                     const imageIds = Array.from({ length: count }, () => nanoid());
                     begin({
                         ...generationMetadata,
+                        ...(rootId === nodeId ? { content: undefined, storageKey: undefined, naturalWidth: undefined, naturalHeight: undefined, bytes: undefined, mimeType: undefined } : {}),
                         images: imageIds.map((id) => ({ id, status: NODE_STATUS_LOADING, content: "", naturalWidth: 0, naturalHeight: 0, bytes: 0, mimeType: "" })),
                         primaryImageId: undefined,
                     });
                     generationRequestsRef.current.get(rootId)!.mediaTarget = { revision: session.getSnapshot().revision, type: CanvasNodeType.Image, originType: sourceNode.type };
-                    setDialogNodeId(nodeId);
+                    if (sourceNode.type !== CanvasNodeType.Config) setDialogNodeId(nodeId);
 
                     let hasFailure = false;
                     let firstError = "";
@@ -542,7 +575,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                     model: generationConfig.model, reasoningEffort: generationConfig.reasoningEffort, textCount,
                     texts: textIds.map((id) => ({ id, status: NODE_STATUS_LOADING, content: "" })), primaryTextId: textIds[0],
                 });
-                setDialogNodeId(nodeId);
+                if (sourceNode.type !== CanvasNodeType.Config) setDialogNodeId(nodeId);
                 const results = await Promise.all(
                     textIds.map(async (textId): Promise<CanvasNodeText | null> => {
                         let streamed = "";
@@ -623,20 +656,23 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 );
                 if (!firstText) throw new PluginError("PLUGIN_OPERATION_FAILED");
             } catch (error) {
+                canceled = controller.signal.aborted || isGenerationCanceled(error);
                 if (webVideoSubmissionId) {
                     releaseWebSubmission(rootId, webVideoSubmissionId);
                     throw error;
                 }
-                if (resultAccepted || controller.signal.aborted || isGenerationCanceled(error)) throw error;
+                if (resultAccepted || canceled) throw error;
                 const errorDetails = generationErrorMessage(error);
                 setGenerationNodes((prev) => prev.map((node) => node.id === rootId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } } : node));
                 throw error;
             } finally {
-                if (rootId !== nodeId) finishGenerationRequest(rootId, controller);
-                if (finishGenerationRequest(nodeId, controller)) setRunningNodeId((current) => current === nodeId ? null : current);
+                const finishedRoot = rootId !== nodeId ? finishGenerationRequest(rootId, controller) : false;
+                const finishedOrigin = finishGenerationRequest(nodeId, controller);
+                if (finishedOrigin) setRunningNodeId((current) => current === nodeId ? null : current);
+                if (canceled && (finishedRoot || (rootId === nodeId && finishedOrigin))) cleanupCanceledGeneration(controller, [rootId]);
             }
         },
-        [applyImageResult, capturePanel, completeAudioNodeTask, completeVideoNodeTask, effectiveConfig, finishGenerationRequest, isAiConfigReady, openConfigDialog, startGenerationRequest],
+        [applyImageResult, capturePanel, cleanupCanceledGeneration, completeAudioNodeTask, completeVideoNodeTask, effectiveConfig, finishGenerationRequest, isAiConfigReady, openConfigDialog, startGenerationRequest],
     );
 
     const handleRetryNode = useCallback(
@@ -696,6 +732,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             }
 
             let resultAccepted = false;
+            let canceled = false;
             try {
                 commitCanvas([{ type: "update_node", id: node.id, metadata: { status: NODE_STATUS_LOADING, errorDetails: undefined, webVideoSubmissionId, images: node.metadata?.images?.map((image) => image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image) } }]);
                 const saved = node.metadata?.references && (hasSavedImageMetadata || node.type === CanvasNodeType.Video) ? resolveMetadataReferences(node.metadata.references) : undefined;
@@ -784,11 +821,12 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 }, () => { resultAccepted = true; });
                 if (!applied) throw new PluginError("PLUGIN_INACTIVE");
             } catch (error) {
+                canceled = controller.signal.aborted || isGenerationCanceled(error);
                 if (webVideoSubmissionId) {
                     releaseWebSubmission(node.id, webVideoSubmissionId);
                     throw error;
                 }
-                if (resultAccepted || controller.signal.aborted || isGenerationCanceled(error)) throw error;
+                if (resultAccepted || canceled) throw error;
                 const errorDetails = generationErrorMessage(error);
                 setGenerationNodes((prev) =>
                     prev.map((item) =>
@@ -807,10 +845,13 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 );
                 throw error;
             } finally {
-                if (finishGenerationRequest(node.id, controller)) setRunningNodeId((current) => current === node.id ? null : current);
+                if (finishGenerationRequest(node.id, controller)) {
+                    setRunningNodeId((current) => current === node.id ? null : current);
+                    if (canceled && !resultAccepted) cleanupCanceledGeneration(controller, [node.id]);
+                }
             }
         },
-        [applyImageResult, completeAudioNodeTask, completeVideoNodeTask, effectiveConfig, finishGenerationRequest, handleGenerateNode, isAiConfigReady, openConfigDialog, pollVideoNodeTask, startGenerationRequest],
+        [applyImageResult, cleanupCanceledGeneration, completeAudioNodeTask, completeVideoNodeTask, effectiveConfig, finishGenerationRequest, handleGenerateNode, isAiConfigReady, openConfigDialog, pollVideoNodeTask, startGenerationRequest],
     );
 
 
@@ -838,45 +879,51 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
     const saveNodeAsset = useCallback(
         async (node: CanvasNodeData, context: CommandContext) => {
             const resource = readNodeResource(node, "execute", context.scope);
+            const reportSaved = (result: AssetRegistrationResult) => {
+                if (!result.id) throw new PluginError("PLUGIN_OPERATION_FAILED");
+                toast.success(result.created ? "已加入我的资产" : "该内容已在我的资产中", result.created ? workbenchMessageOptions.success : workbenchMessageOptions.info);
+            };
             if (resource?.kind === "text") {
                 const content = resource.text;
                 if (!content) throw new PluginError("PLUGIN_OPERATION_FAILED");
-                addAsset({ kind: "text", title: node.metadata?.prompt?.slice(0, 24) || "画布文本", coverUrl: "", source: "Canvas", data: { content }, metadata: { source: "canvas", nodeId: node.id } });
-                toast.success("已加入我的资产", workbenchMessageOptions.success);
+                const title = node.metadata?.prompt?.slice(0, 24) || node.title?.trim() || "画布文本";
+                reportSaved(await registerTextAssetWithStatus({ title, source: "Canvas", content, metadata: { source: "canvas", nodeId: node.id } }));
                 return;
             }
             if (resource?.kind === "video") {
                 if (!(resource.storageKey || resource.url)) throw new PluginError("PLUGIN_OPERATION_FAILED");
-                addAsset({
+                const title = node.metadata?.prompt?.slice(0, 24) || node.title?.trim() || "画布视频";
+                reportSaved(await registerMediaAssetWithStatus({
                     kind: "video",
-                    title: node.metadata?.prompt?.slice(0, 24) || "画布视频",
-                    coverUrl: "",
+                    storageKey: resource.storageKey,
+                    url: resource.url,
+                    width: node.metadata?.naturalWidth || node.width,
+                    height: node.metadata?.naturalHeight || node.height,
+                    bytes: node.metadata?.bytes || 0,
+                    mimeType: node.metadata?.mimeType || "video/mp4",
+                    title,
                     source: "Canvas",
-                    data: { url: resource.url, storageKey: resource.storageKey, width: node.width, height: node.height, bytes: node.metadata?.bytes || 0, mimeType: node.metadata?.mimeType || "video/mp4" },
-                    metadata: { source: "canvas", nodeId: node.id, prompt: node.metadata?.prompt },
-                });
-                toast.success("已加入我的资产", workbenchMessageOptions.success);
+                    metadata: { source: "canvas", nodeId: node.id, ...(node.metadata?.prompt && { prompt: node.metadata.prompt }) },
+                }));
                 return;
             }
             if (resource?.kind !== "image" || !(resource.storageKey || resource.url)) throw new PluginError("PLUGIN_OPERATION_FAILED");
-            addAsset({
+            const activeSlot = resource.storageKey ? node.metadata?.images?.find((item) => item.storageKey === resource.storageKey) : undefined;
+            const title = node.metadata?.prompt?.slice(0, 24) || node.title?.trim() || "画布图片";
+            reportSaved(await registerMediaAssetWithStatus({
                 kind: "image",
-                title: node.metadata?.prompt?.slice(0, 24) || "画布图片",
-                coverUrl: "",
+                storageKey: resource.storageKey,
+                url: resource.url,
+                width: activeSlot?.naturalWidth || node.metadata?.naturalWidth || node.width,
+                height: activeSlot?.naturalHeight || node.metadata?.naturalHeight || node.height,
+                bytes: activeSlot?.bytes || node.metadata?.bytes || (resource.url ? getDataUrlByteSize(resource.url) : 0),
+                mimeType: activeSlot?.mimeType || node.metadata?.mimeType || "image/png",
+                title,
                 source: "Canvas",
-                data: {
-                    dataUrl: resource.url,
-                    storageKey: resource.storageKey,
-                    width: node.metadata?.naturalWidth || node.width,
-                    height: node.metadata?.naturalHeight || node.height,
-                    bytes: node.metadata?.bytes || (resource.url ? getDataUrlByteSize(resource.url) : 0),
-                    mimeType: node.metadata?.mimeType || "image/png",
-                },
-                metadata: { source: "canvas", nodeId: node.id, prompt: node.metadata?.prompt },
-            });
-            toast.success("已加入我的资产", workbenchMessageOptions.success);
+                metadata: { source: "canvas", nodeId: node.id, ...(node.metadata?.prompt && { prompt: node.metadata.prompt }) },
+            }));
         },
-        [addAsset],
+        [],
     );
 
     const handlers = useRef({ handleGenerateNode, handleRetryNode, generateImageFromTextNode, saveNodeAsset, stopGenerationByRunningId, pollVideoNodeTask, effectiveConfig });
@@ -897,7 +944,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             } },
             { command: nodeRetry, title: "重试节点生成", enabled: ({ nodeId, slotId }, context) => {
                 const node = getNode(nodeId, context);
-                return node.type !== CanvasNodeType.Group && !generationRequestsRef.current.has(nodeId) && (slotId === undefined || Boolean(node.metadata?.images?.some((image) => image.id === slotId)));
+                return node.type !== CanvasNodeType.Group && node.type !== CanvasNodeType.Config && !generationRequestsRef.current.has(nodeId) && (slotId === undefined || Boolean(node.metadata?.images?.some((image) => image.id === slotId)));
             }, run: async ({ nodeId, slotId }, context) => {
                 await handlers.current.handleRetryNode(getNode(nodeId, context), context, slotId);
                 return context.canvas!.getSnapshot();

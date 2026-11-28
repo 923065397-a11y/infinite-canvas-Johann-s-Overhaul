@@ -80,10 +80,34 @@ export function ConfigPreferences() {
                 <p id={`${sectionId}-count-help`} className="min-h-6 text-sm leading-[22px] text-(--channel-tertiary)">新建画布图片节点时使用；创作页张数可在输入框的参数弹窗里选择。</p>
             </div>
         </section>
-        <div className="settings-network generation-workspace-controls mb-6 flex min-h-8 items-center justify-between gap-3">
-            <label htmlFor={`${sectionId}-focus`} className="text-sm">选中自动居中</label>
-            <SettingsNetworkSwitch id={`${sectionId}-focus`} checked={config.autoFocusOnSelect} onCheckedChange={(checked) => updateConfig("autoFocusOnSelect", checked)} />
-        </div>
+        {[
+            {
+                id: `${sectionId}-focus`,
+                key: "autoFocusOnSelect" as const,
+                label: "选中自动居中",
+                description: "",
+            },
+            {
+                id: `${sectionId}-auto-save-generated`,
+                key: "autoSaveGeneratedAssets" as const,
+                label: "画布生成结果自动存入「我的资产」",
+                description: "关闭后生成结果只保存在画布，满意的作品可点击节点工具栏「存资产」手动收藏。",
+            },
+            {
+                id: `${sectionId}-auto-save-imported`,
+                key: "autoSaveImportedAssets" as const,
+                label: "画布上传与编辑图片自动存入「我的资产」",
+                description: "控制拖拽、粘贴、本地上传及裁切、切图、放大产生的媒体节点是否自动进入资产库。",
+            },
+        ].map((item) => (
+            <div key={item.key} className="settings-network generation-workspace-controls mb-6 flex min-h-8 items-start justify-between gap-3">
+                <div className="min-w-0">
+                    <label htmlFor={item.id} className="block text-sm leading-6">{item.label}</label>
+                    {item.description ? <p className="m-0 mt-0.5 text-xs leading-5 text-(--channel-tertiary)">{item.description}</p> : null}
+                </div>
+                <SettingsNetworkSwitch id={item.id} checked={config[item.key]} onCheckedChange={(checked) => updateConfig(item.key, checked)} />
+            </div>
+        ))}
         <div className="generation-workspace-controls">
             <label htmlFor={`${sectionId}-system-prompt`} className="mb-2 block w-fit text-sm leading-[22px]">系统提示词</label>
             <Textarea id={`${sectionId}-system-prompt`} rows={4} className="min-h-0" value={config.systemPrompt} placeholder="例如：你是一位擅长电影感写实摄影的视觉导演。" onChange={(event) => updateConfig("systemPrompt", event.target.value)} />

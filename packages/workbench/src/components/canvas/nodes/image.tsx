@@ -61,7 +61,8 @@ export function ImageContent({ ctx }: CanvasNodeContentProps) {
     const isBatchRoot = batchCount > 1;
     const primaryImageId = node.metadata?.primaryImageId || images[0]?.id;
     const primaryImage = images.find((image) => image.id === primaryImageId);
-    const primarySource = hasImage ? previewUrlFor(resource.storageKey) : undefined;
+    const primarySlotPending = Boolean(isBatchRoot && primaryImage && (primaryImage.status === "loading" || primaryImage.status === "error"));
+    const primarySource = hasImage && !primarySlotPending ? previewUrlFor(primaryImage?.storageKey ?? resource.storageKey) : undefined;
 
     let content;
     if (!isBatchRoot && node.metadata?.status === "loading") content = (
@@ -100,12 +101,12 @@ export function ImageContent({ ctx }: CanvasNodeContentProps) {
                         onError={() => setFailedPreview(primarySource)}
                         className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
                     />
-                ) : hasImage ? <div className="grid size-full place-items-center" title="双击查看图片"><ImageIcon className="size-6 opacity-40" /></div> : (
+                ) : hasImage && !primarySlotPending ? <div className="grid size-full place-items-center" title="双击查看图片"><ImageIcon className="size-6 opacity-40" /></div> : (
                     <ImageSlotStatus image={primaryImage} />
                 )}
             </div>
             {primaryImage?.status === "error" ? <BatchImageFailureActions placement="left" onRetry={() => onRetryBatchImage(primaryImage.id)} onDelete={() => onDeleteBatchImage(primaryImage.id)} /> : null}
-            {primaryImage && hasImage ? (
+            {primaryImage && hasImage && !primarySlotPending ? (
                 <button type="button" className="pointer-events-none absolute left-2.5 top-2.5 z-30 flex h-8 items-center gap-1 rounded-lg border px-2 text-[10px] font-medium opacity-0 shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02] group-hover/node:pointer-events-auto group-hover/node:opacity-100" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title="下载" onClick={(event) => (event.stopPropagation(), onDownloadBatchImage(primaryImage.id))}>
                     <Download className="size-3" />
                     下载

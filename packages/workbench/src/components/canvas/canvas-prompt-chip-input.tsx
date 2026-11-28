@@ -8,6 +8,7 @@ import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { isImeComposing, isPlainEnterKey } from "@workbench/lib/keyboard-event";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import type { CanvasResourceReference } from "@workbench/lib/canvas/canvas-resource-references";
+import { formatConfigReference, parseComposerTokens } from "@infinite-canvas/shared/canvas/config-references";
 import { useImagePreview } from "@workbench/hooks/use-image-preview";
 import { getImagePreviewRevision, loadImagePreview, previewUrlFor, subscribeImagePreviews } from "@workbench/services/image-storage";
 
@@ -16,6 +17,7 @@ type Props = {
     references: CanvasResourceReference[];
     onChange: (value: string) => void;
     onSubmit?: () => void;
+    tokenMode?: "label" | "node";
     className?: string;
     style?: CSSProperties;
     placeholder?: string;
@@ -28,11 +30,11 @@ type MentionState = {
 
 type Token =
     | { type: "text"; value: string }
-    | { type: "reference"; label: string };
+    | { type: "reference"; key: string; raw: string };
 
 // Prompt-panel contentEditable input: @ references embed thumbnail chips instead of plain label text.
-// Serialization converts chips back to reference labels so the generated value matches the former textarea semantics.
-export function CanvasPromptChipInput({ value, references, onChange, onSubmit, className, style, placeholder }: Props) {
+// Serialization converts chips back to reference labels or @[node:id] tokens depending on tokenMode.
+export function CanvasPromptChipInput({ value, references, onChange, onSubmit, tokenMode = "label", className, style, placeholder }: Props) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
     const composingRef = useRef(false);
@@ -56,9 +58,15 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
 
     const activeReferences = useMemo(() => references.filter((item) => item.active), [references]);
     const referenceByLabel = useMemo(() => new Map(activeReferences.map((item) => [item.label, item])), [activeReferences]);
+    const referenceByNodeId = useMemo(() => new Map(activeReferences.map((item) => [item.nodeId, item])), [activeReferences]);
     // Match longer labels first so a shorter label cannot split a longer one.
     const activeLabels = useMemo(() => Array.from(new Set(activeReferences.map((item) => item.label))).sort((a, b) => b.length - a.length), [activeReferences]);
-    const tokens = useMemo(() => parseTokens(value, activeLabels), [value, activeLabels]);
+    const tokens = useMemo<Token[]>(() => {
+        if (tokenMode === "node") {
+            return parseComposerTokens(value).map((token) => (token.type === "text" ? token : { type: "reference", key: token.nodeId, raw: token.value }));
+        }
+        return parseTokens(value, activeLabels).map((token) => (token.type === "text" ? token : { type: "reference", key: token.label, raw: token.label }));
+    }, [tokenMode, value, activeLabels]);
 
     const candidates = useMemo(() => {
         if (!mention) return [];
@@ -78,12 +86,12 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                 editor.append(document.createTextNode(token.value));
                 return;
             }
-            const reference = referenceByLabel.get(token.label);
-            if (reference) editor.append(createReferenceChip(reference, theme, openReferenceImage));
-            else editor.append(document.createTextNode(token.label));
+            const reference = tokenMode === "node" ? referenceByNodeId.get(token.key) : referenceByLabel.get(token.key);
+            if (reference) editor.append(createReferenceChip(reference, theme, openReferenceImage, tokenMode));
+            else editor.append(document.createTextNode(token.raw));
         });
         lastEmittedRef.current = value;
-    }, [tokens, referenceByLabel, theme, value, openReferenceImage, previewRevision]);
+    }, [tokens, tokenMode, referenceByNodeId, referenceByLabel, theme, value, openReferenceImage, previewRevision]);
 
     const emit = (next: string) => {
         lastEmittedRef.current = next;
@@ -117,7 +125,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
         const editor = editorRef.current;
         if (!editor) return;
         removeActiveMention();
-        const chip = createReferenceChip(reference, theme, openReferenceImage);
+        const chip = createReferenceChip(reference, theme, openReferenceImage, tokenMode);
         const space = document.createTextNode(" ");
         const selection = window.getSelection();
         const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
@@ -294,10 +302,10 @@ function ReferencePreview({ reference }: { reference: CanvasResourceReference })
     );
 }
 
-function createReferenceChip(reference: CanvasResourceReference, theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (reference: CanvasResourceReference) => void) {
-    const wrapper = document.createElement(reference.kind === "image" ? "button" : "span");
+function createReferenceChip(reference: CanvasResourceReference, theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (reference: CanvasResourceReference) => void, tokenMode: "label" | "node" = "label") {
+    const wrapper: HTMLElement = document.createElement(reference.kind === "image" ? "button" : "span");
     wrapper.contentEditable = "false";
-    wrapper.dataset.refLabel = reference.label;
+    wrapper.dataset.refLabel = tokenMode === "node" ? formatConfigReference(reference.nodeId) : reference.label;
     if (reference.kind === "image") {
         wrapper.setAttribute("type", "button");
         wrapper.setAttribute("aria-label", `预览${reference.label}`);
@@ -437,11 +445,11 @@ function placeCaretAtEnd(element: HTMLElement) {
 }
 
 // Split value into text fragments and matching active labels, which are already sorted by descending length.
-function parseTokens(value: string, labels: string[]): Token[] {
+function parseTokens(value: string, labels: string[]): Array<{ type: "text"; value: string } | { type: "reference"; label: string }> {
     if (!labels.length) return value ? [{ type: "text", value }] : [];
     const escaped = labels.map(escapeRegExp).join("|");
     const pattern = new RegExp(`(${escaped})`, "g");
-    const tokens: Token[] = [];
+    const tokens: Array<{ type: "text"; value: string } | { type: "reference"; label: string }> = [];
     let lastIndex = 0;
     for (const match of value.matchAll(pattern)) {
         if (match.index === undefined) continue;

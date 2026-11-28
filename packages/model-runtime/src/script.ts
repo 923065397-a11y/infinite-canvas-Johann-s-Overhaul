@@ -49,9 +49,29 @@ export type ScriptHost = {
     proxied?: (url: string) => boolean;
 };
 
+const API_VERSION_SUFFIX = /\/v\d+(?:alpha|beta)?$/i;
+const ARK_BARE_HOST = /^ark[.-].*\.(?:volces\.com(?:\.cn)?|byteplus(?:es)?\.com)$/i;
+
+export function resolveModelApiBaseUrl(baseUrl: string, defaultVersion = "v1") {
+    const base = baseUrl.trim().replace(/\/+$/, "");
+    if (!base) return "";
+    if (URL.canParse(base)) {
+        const url = new URL(base);
+        const pathname = url.pathname.replace(/\/+$/, "");
+        if (API_VERSION_SUFFIX.test(pathname)) {
+            url.pathname = pathname || "/";
+            return url.search || url.hash ? url.href : url.href.replace(/\/+$/, "");
+        }
+        const version = !pathname && defaultVersion === "v1" && ARK_BARE_HOST.test(url.hostname) ? "api/v3" : defaultVersion;
+        url.pathname = `${pathname}/${version}`;
+        return url.href;
+    }
+    return API_VERSION_SUFFIX.test(base) ? base : `${base}/${defaultVersion}`;
+}
+
 export function buildModelApiUrl(baseUrl: string, path: string) {
-    const base = baseUrl.replace(/\/+$/, "");
-    return `${base.toLowerCase().endsWith("/v1") ? base : `${base}/v1`}${path}`;
+    const normalizedPath = path && !path.startsWith("/") ? `/${path}` : path;
+    return `${resolveModelApiBaseUrl(baseUrl, "v1")}${normalizedPath}`;
 }
 
 function pluginHeaders(extra?: Record<string, string>, hasJsonBody = false): Record<string, string> {
@@ -144,7 +164,8 @@ function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, option
 /** Raw request with no automatic auth header — the script controls method, url, headers, body entirely. */
 function createPluginRequest(config: ModelExecutionConfig, host: ScriptHost, options?: RequestOptions) {
     return async (requestConfig: AxiosRequestConfig & { url: string }) => {
-        const url = /^https?:/i.test(requestConfig.url) ? requestConfig.url : config.baseUrl.replace(/\/+$/, "") + "/" + requestConfig.url.replace(/^\//, "");
+        const base = config.baseUrl.trim().replace(/\/+$/, "");
+        const url = /^https?:/i.test(requestConfig.url) ? requestConfig.url : `${base}/${requestConfig.url.replace(/^\//, "")}`;
         const response = await traceRequest({ ...requestConfig, responseType: requestConfig.responseType === "blob" ? "arraybuffer" : requestConfig.responseType, url: host.mapUrl(url), signal: options?.signal }, options?.onUpstream);
         if (response.data?.error) throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
         return requestConfig.responseType === "blob" && !(response.data instanceof Blob) ? new Blob([response.data], { type: response.headers["content-type"] as string }) : response.data;
@@ -154,7 +175,8 @@ function createPluginRequest(config: ModelExecutionConfig, host: ScriptHost, opt
 type ScriptStreamOptions = { url: string; headers?: Record<string, string>; data: unknown };
 
 async function streamModelEvents(config: ModelExecutionConfig, host: ScriptHost, options: ScriptStreamOptions, onEvent: (event: Record<string, unknown>) => void, { signal, onUpstream }: RequestOptions) {
-    const url = /^https?:/i.test(options.url) ? options.url : config.baseUrl.replace(/\/+$/, "") + "/" + options.url.replace(/^\//, "");
+    const base = config.baseUrl.trim().replace(/\/+$/, "");
+    const url = /^https?:/i.test(options.url) ? options.url : `${base}/${options.url.replace(/^\//, "")}`;
     const headers = { "Content-Type": "application/json", Accept: "text/event-stream", ...options.headers };
     const entry: ModelCallUpstream = { method: "POST", url: traceUrl(host.mapUrl(url)), headers: traceHeaders(headers), body: traceValue(options.data) };
     let response: Response;
@@ -165,7 +187,10 @@ async function streamModelEvents(config: ModelExecutionConfig, host: ScriptHost,
         throw error;
     }
     if (!response.ok) {
-        const data = response.headers.get("content-type")?.includes("json") ? await response.json() : undefined;
+        const contentType = response.headers.get("content-type") ?? "";
+        const data = contentType.includes("json")
+            ? await response.json().catch(() => undefined)
+            : (await response.text().catch(() => "")).slice(0, 500) || undefined;
         onUpstream?.({ ...entry, status: response.status, response: traceValue(data) });
         throw new Error("Stream request failed", { cause: { status: response.status, data } });
     }

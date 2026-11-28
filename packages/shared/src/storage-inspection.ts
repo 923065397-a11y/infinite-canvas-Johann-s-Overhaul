@@ -68,6 +68,10 @@ export type StorageEntry = {
      * 文件的媒体类型，普通记录为 null。
      */
     mimeType: string | null;
+    /**
+     * 文件最后修改时间戳（毫秒），不支持时为 null 或省略。
+     */
+    updatedAt?: number | null;
 };
 
 export const storageCategoryInfo = {

@@ -111,7 +111,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
                 toast.success(`已拉取 ${models.length} 个模型`, workbenchMessageOptions.success);
             }
         } catch (error) {
-            if (!controller.signal.aborted) toast.error(error instanceof ModelExecutionError ? modelErrorMessages[error.code] : error instanceof StorageError ? error.message : modelErrorMessages.MODEL_LIST_FAILED, workbenchMessageOptions.error);
+            if (!controller.signal.aborted) toast.error(error instanceof ModelExecutionError ? error.message : error instanceof StorageError ? error.message : modelErrorMessages.MODEL_LIST_FAILED, workbenchMessageOptions.error);
         } finally {
             if (!controller.signal.aborted) setLoading(false);
         }
@@ -131,8 +131,8 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
         <Select value={listFormat} onValueChange={(value) => setListFormat(value as ModelListFormat)} disabled={loading}>
             <SelectTrigger aria-label="列表格式" className={`${styles.channelSelect} w-40 flex-none!`}><SelectValue /></SelectTrigger>
             <SelectContent>
-                <SelectItem value="openai">/v1/models</SelectItem>
-                <SelectItem value="gemini">/v1beta/models</SelectItem>
+                <SelectItem value="openai">OpenAI 兼容 (/models)</SelectItem>
+                <SelectItem value="gemini">Gemini (/v1beta/models)</SelectItem>
             </SelectContent>
         </Select>
     </div>;

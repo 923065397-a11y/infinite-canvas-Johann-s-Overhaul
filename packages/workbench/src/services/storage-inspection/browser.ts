@@ -5,7 +5,7 @@ import { StorageError } from "@infinite-canvas/shared/storage-data";
 import { storageCategoryInfo, type StorageCategoryUsage, type StorageEntry } from "@infinite-canvas/shared/storage-inspection";
 import type { StorageInspectionAdapter } from "./runtime";
 import { browserStores as stores, localforageBlobProbe, pluginVideoTaskStore } from "../storage/browser-stores";
-import { browserResourceReferences } from "../storage/browser-references";
+import { browserResourceReferenceMap, browserResourceReferences } from "../storage/browser-references";
 
 const unreferencedStores = ["images", "previews", "media", "promptCache"];
 
@@ -46,6 +46,7 @@ export function createBrowserStorageInspection(): StorageInspectionAdapter {
             }
         },
         references: browserResourceReferences,
+        allReferences: browserResourceReferenceMap,
         async read(category, key) {
             const store = stores[category];
             if (!store) throw new StorageError("STORAGE_INVALID");
@@ -133,7 +134,13 @@ function scanStore(store: IDBObjectStore) {
             const cursor = request.result;
             if (!cursor) return resolve(entries);
             const value = cursor.value;
-            entries.push({ key: cursor.key as string, name: value instanceof File ? value.name : cursor.key as string, bytes: valueBytes(value), mimeType: value instanceof Blob ? value.type : null });
+            entries.push({
+                key: cursor.key as string,
+                name: value instanceof File ? value.name : cursor.key as string,
+                bytes: valueBytes(value),
+                mimeType: value instanceof Blob ? value.type : null,
+                updatedAt: value instanceof File ? value.lastModified : null,
+            });
             cursor.continue();
         };
     });

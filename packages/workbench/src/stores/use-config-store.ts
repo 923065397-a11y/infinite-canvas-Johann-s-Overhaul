@@ -47,6 +47,8 @@ export type AiConfig = {
     proxyEnabled: boolean;
     proxyUrl: string;
     autoFocusOnSelect: boolean;
+    autoSaveGeneratedAssets: boolean;
+    autoSaveImportedAssets: boolean;
     generationOptions: GenerationOptions;
 };
 
@@ -87,6 +89,8 @@ export const defaultConfig: AiConfig = {
     proxyEnabled: false,
     proxyUrl: DEFAULT_LOCAL_PROXY_URL,
     autoFocusOnSelect: false,
+    autoSaveGeneratedAssets: false,
+    autoSaveImportedAssets: true,
     generationOptions: defaultGenerationOptions,
 };
 

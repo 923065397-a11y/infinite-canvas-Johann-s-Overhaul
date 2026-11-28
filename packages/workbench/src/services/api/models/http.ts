@@ -3,6 +3,7 @@ import { assertModelTaskTarget, modelAssetUrl, modelErrorMessages, ModelExecutio
 import type { ModelCall, ModelTextEvent } from "@infinite-canvas/shared/model-execution";
 import { storage } from "@workbench/services/storage/runtime";
 import { storedAssetFromUrl } from "@workbench/lib/media-source";
+import { compressReferenceImageBlob, isSeedreamModelCall } from "@workbench/lib/image-thumbnail";
 import { channelWrites } from "@workbench/stores/use-config-store";
 import { workspaceConfigWrites } from "@workbench/stores/use-workspace-config-store";
 import { callScriptsSaved } from "@workbench/stores/use-call-script-store";
@@ -121,19 +122,35 @@ const tasks: NonNullable<ModelAdapter["tasks"]> = {
 };
 
 export function createHttpModels(): ModelAdapter {
-    async function source(input: ModelMediaInput, collection: "images" | "media", signal?: AbortSignal): Promise<ModelSource> {
+    async function source(input: ModelMediaInput, collection: "images" | "media", signal?: AbortSignal, compress = false): Promise<ModelSource> {
         signal?.throwIfAborted();
-        if (input.storageKey) return { collection, key: input.storageKey };
+        if (input.storageKey) {
+            if (!compress || collection !== "images") return { collection, key: input.storageKey };
+            const cacheKey = `reference:seedream:${input.storageKey}`;
+            const cached = await storage.images.getItem<Blob>(cacheKey);
+            signal?.throwIfAborted();
+            if (cached) return { collection, key: cacheKey };
+            const original = await storage.images.getItem<Blob>(input.storageKey);
+            signal?.throwIfAborted();
+            if (!original) return { collection, key: input.storageKey };
+            const compressed = await compressReferenceImageBlob(original, { signal });
+            if (compressed === original) return { collection, key: input.storageKey };
+            await storage.images.setItem(cacheKey, compressed);
+            signal?.throwIfAborted();
+            return { collection, key: cacheKey };
+        }
         if (!input.url) throw new ModelExecutionError("MODEL_REFERENCE_MISSING");
         const saved = storedAssetFromUrl(input.url);
-        if (saved) return saved;
+        if (saved) return compress && saved.collection === "images" ? source({ storageKey: saved.key }, "images", signal, true) : saved;
         if (/^https?:/.test(input.url)) return { url: input.url };
         if (!/^(blob:|data:)/.test(input.url)) throw new ModelExecutionError("MODEL_REFERENCE_MISSING");
         try {
             const response = await fetch(input.url, { signal });
             if (!response.ok) throw new ModelExecutionError("MODEL_REFERENCE_MISSING");
+            const raw = await response.blob();
+            const blob = compress && collection === "images" ? await compressReferenceImageBlob(raw, { signal }) : raw;
             const key = `reference:${crypto.randomUUID()}`;
-            await storage[collection].setItem(key, await response.blob());
+            await storage[collection].setItem(key, blob);
             signal?.throwIfAborted();
             return { collection, key };
         } catch {
@@ -210,22 +227,25 @@ export function createHttpModels(): ModelAdapter {
     return observeModels({
         tasks,
         async generateImages(request, options) {
-            const images = await Promise.all(request.images.map((image) => source(image, "images", options?.signal)));
+            const compress = isSeedreamModelCall(request.call);
+            const images = await Promise.all(request.images.map((image) => source(image, "images", options?.signal, compress)));
             return (await execute<ModelAsset[]>("image", request.call, { prompt: request.prompt, images, options: request.options }, options)).map(modelAssetUrl);
         },
         async generateAudio(request, options) {
             return modelAssetUrl(await execute<ModelAsset>("audio", request.call, { prompt: request.prompt, options: request.options }, options));
         },
         async generateText(request, options) {
+            const compress = isSeedreamModelCall(request.call);
             const messages = await Promise.all(request.messages.map(async (message) => ({
                 role: message.role,
-                content: typeof message.content === "string" ? message.content : await Promise.all(message.content.map(async (part) => part.type === "text" ? part : { type: "image_url" as const, image_url: await source(part.image_url, "images", options.signal) })),
+                content: typeof message.content === "string" ? message.content : await Promise.all(message.content.map(async (part) => part.type === "text" ? part : { type: "image_url" as const, image_url: await source(part.image_url, "images", options.signal, compress) })),
             })));
             return execute<string>("text", request.call, { messages }, options);
         },
         async createVideoTask(request, options) {
+            const compress = isSeedreamModelCall(request.call);
             const [images, videos, audios] = await Promise.all([
-                Promise.all(request.images.map((image) => source(image, "images", options?.signal))),
+                Promise.all(request.images.map((image) => source(image, "images", options?.signal, compress))),
                 Promise.all((request.videos || []).map((video) => source(video, "media", options?.signal))),
                 Promise.all((request.audios || []).map((audio) => source(audio, "media", options?.signal))),
             ]);

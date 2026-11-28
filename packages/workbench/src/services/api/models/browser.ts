@@ -6,18 +6,23 @@ import { createBrowserScriptHost } from "../model-plugin";
 import type { ModelAdapter, ModelRequestOptions } from "./types";
 import { observeModels } from "./observe";
 import { ModelExecutionError, modelErrorMessages, type ModelMediaInput } from "@infinite-canvas/shared/model-http";
-import { imageToDataUrl } from "@workbench/services/image-storage";
+import { compressReferenceImageBlob, isSeedreamModelCall } from "@workbench/lib/image-thumbnail";
+import { blobToDataUrl, imageToDataUrl, readImageBlob } from "@workbench/services/image-storage";
 import { readMediaBlob } from "@workbench/services/file-storage";
 
 type ModelReference = { kind: "image"; media: ModelMediaInput } | { kind: "media"; media: ModelMediaInput; temporaryUrls: Map<string, Blob> };
 
-async function readReferences(references: ModelReference[], signal?: AbortSignal) {
+async function readReferences(references: ModelReference[], signal?: AbortSignal, compressImages = false) {
     signal?.throwIfAborted();
     const results = await Promise.allSettled(references.map(async (reference) => {
         signal?.throwIfAborted();
         const { media } = reference;
         let url = media.url;
-        if (media.storageKey) {
+        if (reference.kind === "image" && compressImages && (media.storageKey || (url && /^(blob:|data:)/.test(url)))) {
+            const raw = await readImageBlob(media.storageKey, url, { signal });
+            const compressed = await compressReferenceImageBlob(raw, { signal });
+            url = compressed === raw ? await imageToDataUrl(media, { signal }) : await blobToDataUrl(compressed);
+        } else if (media.storageKey) {
             if (reference.kind === "image") url = await imageToDataUrl(media, { signal });
             else {
                 const blob = await readMediaBlob(media.storageKey, media.url, { signal });
@@ -54,13 +59,15 @@ export function createBrowserModels(): ModelAdapter {
             }
         },
         async generateImages({ call, images, ...request }, options) {
+            const compress = isSeedreamModelCall(call);
             return executeModel({ ...browserRun(call, options), ...request, action: "image", inputs: async (signal) => ({
-                images: await readReferences(images.map((media) => ({ media, kind: "image" as const })), signal),
+                images: await readReferences(images.map((media) => ({ media, kind: "image" as const })), signal, compress),
             }) }, createBrowserScriptHost(options?.signal));
         },
         async generateText({ call, messages }, { signal, onEvent }) {
+            const compress = isSeedreamModelCall(call);
             return executeModel({ ...browserRun(call, { signal }), action: "text", onDelta: (text) => onEvent({ type: "text", text }), inputs: async (signal) => {
-                const images = await readReferences(messages.flatMap((message) => typeof message.content === "string" ? [] : message.content.flatMap((part) => part.type === "image_url" ? [{ media: part.image_url, kind: "image" as const }] : [])), signal);
+                const images = await readReferences(messages.flatMap((message) => typeof message.content === "string" ? [] : message.content.flatMap((part) => part.type === "image_url" ? [{ media: part.image_url, kind: "image" as const }] : [])), signal, compress);
                 let index = 0;
                 return { messages: messages.map((message) => typeof message.content === "string" ? message : { ...message, content: message.content.map((part) => part.type === "image_url" ? { ...part, image_url: { url: images[index++] } } : part) }) };
             } }, createBrowserScriptHost(signal));
@@ -69,6 +76,7 @@ export function createBrowserModels(): ModelAdapter {
             return executeModel({ ...browserRun(call, options), ...request, action: "audio" }, createBrowserScriptHost(options?.signal));
         },
         async createVideoTask({ call, images, videos, audios, ...request }, options) {
+            const compress = isSeedreamModelCall(call);
             const temporaryUrls = new Map<string, Blob>();
             try {
                 const submission = await executeModel({ ...browserRun(call, options), ...request, action: "video", inputs: async (signal) => {
@@ -76,7 +84,7 @@ export function createBrowserModels(): ModelAdapter {
                         ...images.map((media) => ({ media, kind: "image" as const })),
                         ...(videos?.map((media) => ({ media, kind: "media" as const, temporaryUrls })) ?? []),
                         ...(audios?.map((media) => ({ media, kind: "media" as const, temporaryUrls })) ?? []),
-                    ], signal);
+                    ], signal, compress);
                     const audioIndex = images.length + (videos?.length ?? 0);
                     return { images: sources.slice(0, images.length), videos: videos && sources.slice(images.length, audioIndex), audios: audios && sources.slice(audioIndex) };
                 } }, createBrowserScriptHost(options?.signal));

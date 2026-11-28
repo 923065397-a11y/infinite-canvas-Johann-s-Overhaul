@@ -13,7 +13,7 @@ import {
     type ChatSyncRecord, type ProjectDeletion, type StorageChange, type StorageRecord, type WorkSyncRecord,
 } from "@infinite-canvas/shared/storage-data";
 import { storageCategoryInfo, type StorageCategoryUsage, type StorageEntry, type StorageUsage } from "@infinite-canvas/shared/storage-inspection";
-import { collectStorageReferences, collectStringValues, referenceCollections, type StorageReference } from "@infinite-canvas/shared/resource-references";
+import { collectResourceReferenceMap, collectStorageReferences, collectStringValues, referenceCollections, type StorageReference } from "@infinite-canvas/shared/resource-references";
 import { logger } from "../utils/logger.js";
 import { archiveResourceSchema, type ArchiveInstall, type ArchiveResource } from "@infinite-canvas/shared/work-archive";
 import { applyAssetEdits, assetLibraryEditsSchema, type AssetLibraryEdits } from "@infinite-canvas/shared/sync-records";
@@ -28,7 +28,8 @@ const directories: Record<string, string> = {
 };
 export const publicStorageCollections = ["projects", "works", "library", "scripts", "state", "preferences", "imageRecords", "videoRecords", "audioRecords", "agentRecords", "chats", "images", "previews", "media"] as const;
 const binaryDirectories = ["assets/images", "assets/previews", "assets/media"];
-const recordDirectories = [...Object.values(directories).filter((directory) => !directory.startsWith("assets/") && !directory.startsWith("private/")), directories.task];
+const recordDirectories = Object.values(directories).filter((directory) => !directory.startsWith("assets/") && !directory.startsWith("private/"));
+const activeTaskStatuses = new Set(["running", "paused"]);
 const pluginData = "plugins/data", pluginFiles = "plugins/files";
 const extensions: Record<string, string> = {
     "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/avif": "avif", "image/svg+xml": "svg",
@@ -116,7 +117,8 @@ export class FsStorage {
         return Promise.all(records.map(async (record): Promise<StorageEntry> => {
             const binary = isBinary(collection);
             const file = binary ? this.binaryPath(collection, record.key, (record.value as { mime: string }).mime) : this.recordPath(collection, record.key);
-            return { key: record.key, name: record.key, bytes: (await stat(file)).size, mimeType: binary ? (record.value as { mime: string }).mime : null };
+            const stats = await stat(file);
+            return { key: record.key, name: record.key, bytes: stats.size, mimeType: binary ? (record.value as { mime: string }).mime : null, updatedAt: stats.mtimeMs };
         }));
     }
 
@@ -144,6 +146,18 @@ export class FsStorage {
         }
         signal?.throwIfAborted();
         return references;
+    }
+
+    /** 一次遍历全部相关记录，按资源键批量返回图片或音视频的当前引用关系。 */
+    async inspectResourceReferences(resourceCollection: "images" | "media", signal?: AbortSignal): Promise<Record<string, StorageReference[]>> {
+        const target = new Map<string, StorageReference[]>();
+        for (const collection of referenceCollections({ collection: resourceCollection, key: "_" })) {
+            signal?.throwIfAborted();
+            const rows = collection === "library" ? [await this.read("library", "state")] : await this.list(collection);
+            for (const row of rows) if (row) collectResourceReferenceMap(collection, row.key, row.value, resourceCollection, target);
+        }
+        signal?.throwIfAborted();
+        return Object.fromEntries(target);
     }
 
     async inspectUsage(): Promise<StorageUsage> {
@@ -176,7 +190,7 @@ export class FsStorage {
         };
     }
 
-    /** 删除没有被任何记录引用的原件及缩略图，返回删除的文件数与字节数。 */
+    /** 删除没有被任何记录或进行中任务引用的原件及缩略图，返回删除的文件数与字节数。 */
     cleanup() {
         return this.commit(async () => {
             const subdirectories = async (parent: string) => (await readNames(path.join(this.directory, parent))).map((name) => path.join(parent, name));
@@ -184,6 +198,10 @@ export class FsStorage {
             const used = new Set<string>();
             for (const directory of [...recordDirectories, ...dataDirectories]) {
                 for (const { row } of await readRows(path.join(this.directory, directory))) collectStringValues(row.value, used);
+            }
+            for (const { row } of await readRows(path.join(this.directory, directories.task))) {
+                const status = (row.value as { snapshot?: { status?: string } } | null)?.snapshot?.status;
+                if (status && activeTaskStatuses.has(status)) collectStringValues(row.value, used);
             }
             let files = 0, bytes = 0;
             for (const directory of [...binaryDirectories, ...fileDirectories]) {

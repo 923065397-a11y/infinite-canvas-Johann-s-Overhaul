@@ -50,12 +50,14 @@ export function getGenerationCount(count: string) {
 }
 
 export function buildGenerationConfig(config: AiConfig, node: ReadonlyCanvasNode | undefined, mode: CanvasNodeGenerationMode): AiConfig {
+    const size = node?.metadata?.size || (mode === "video" ? config.videoSize : config.size) || defaultConfig.size;
     return {
         ...config,
         model: resolveModelForCapability(config, node?.metadata?.model, mode),
         reasoningEffort: node?.metadata?.reasoningEffort || config.reasoningEffort || defaultConfig.reasoningEffort,
         quality: node?.metadata?.quality || config.quality || defaultConfig.quality,
-        size: node?.metadata?.size || (mode === "video" ? config.videoSize : config.size) || defaultConfig.size,
+        size,
+        videoSize: node?.metadata?.size || config.videoSize || defaultConfig.videoSize,
         background: node?.metadata?.background ?? config.background ?? defaultConfig.background,
         videoSeconds: node?.metadata?.seconds || config.videoSeconds || defaultConfig.videoSeconds,
         vquality: node?.metadata?.vquality || config.vquality || defaultConfig.vquality,
@@ -68,6 +70,22 @@ export function buildGenerationConfig(config: AiConfig, node: ReadonlyCanvasNode
         audioInstructions: node?.metadata?.audioInstructions || config.audioInstructions || defaultConfig.audioInstructions,
         count: String(node?.metadata?.count || (mode === "image" ? config.canvasImageCount || config.count : config.count) || defaultConfig.count),
     };
+}
+
+export function videoConfigPatch(key: keyof AiConfig, value: string) {
+    if (key === "videoSize") return { size: value };
+    if (key === "videoSeconds") return { seconds: value };
+    if (key === "videoGenerateAudio") return { generateAudio: value };
+    if (key === "videoWatermark") return { watermark: value };
+    if (key === "videoMode") return { videoMode: value };
+    return { [key]: value };
+}
+
+export function audioConfigPatch(key: string, value: string) {
+    if (key === "audioVoice") return { audioVoice: value };
+    if (key === "audioFormat") return { audioFormat: value };
+    if (key === "audioSpeed") return { audioSpeed: value };
+    return { audioInstructions: value };
 }
 
 export function hasResumableVideoTask(projectId: string, node: ReadonlyCanvasNode, localMode: boolean) {

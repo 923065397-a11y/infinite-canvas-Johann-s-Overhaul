@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 import { nanoid } from "nanoid";
-import { serializeAsset } from "@workbench/lib/asset-utils";
+import { findMatchingMediaAsset, findMatchingTextAsset, serializeAsset } from "@workbench/lib/asset-utils";
 import { appStateStorage } from "@workbench/services/storage/persist";
 import { storage } from "@workbench/services/storage/runtime";
 import { reportStorageError } from "@workbench/services/storage/status";
@@ -45,9 +45,10 @@ let fullReplacement: { assets: Asset[]; folders: AssetFolder[] } | undefined;
 let reloadSyncAssets = false;
 const pendingWrites: Array<() => Promise<unknown>> = [];
 let assetWrite: Promise<void> | undefined;
-const registeringMedia = new Map<string, Promise<string | null>>();
+const registeringAssets = new Map<string, Promise<AssetRegistrationResult>>();
 
 type GeneratedAsset = Omit<ImageAsset, "id" | "createdAt" | "updatedAt"> | Omit<VideoAsset, "id" | "createdAt" | "updatedAt"> | Omit<AudioAsset, "id" | "createdAt" | "updatedAt">;
+export type AssetRegistrationResult = { id: string | null; created: boolean };
 
 function resultSource(asset: GeneratedAsset) {
     return asset.data.storageKey ?? (asset.kind === "image" ? asset.data.dataUrl : asset.data.url);
@@ -78,25 +79,15 @@ export type MediaAssetInput = {
     metadata?: Record<string, unknown>;
 };
 
-function sameMediaAsset(asset: Asset, input: MediaAssetInput) {
-    if (asset.kind === "text" || asset.kind !== input.kind) return false;
-    if (input.storageKey) return asset.data.storageKey === input.storageKey;
-    if (!input.url) return false;
-    return asset.kind === "image" ? asset.data.dataUrl === input.url : asset.data.url === input.url;
-}
+export type TextAssetInput = {
+    content: string;
+    title?: string;
+    source?: string;
+    folderId?: string;
+    metadata?: Record<string, unknown>;
+};
 
-/** 上传或生成得到的新文件自动进默认文件夹；同一原件只登记一条资产。 */
-export function registerMediaAsset(input: MediaAssetInput): Promise<string | null> {
-    if (!input.storageKey && !input.url) return Promise.resolve(null);
-    const key = `${input.kind}:${input.storageKey ?? input.url}`;
-    const pending = registeringMedia.get(key);
-    if (pending) return pending;
-    const task = registerMediaAssetOnce(input).finally(() => { if (registeringMedia.get(key) === task) registeringMedia.delete(key); });
-    registeringMedia.set(key, task);
-    return task;
-}
-
-async function registerMediaAssetOnce(input: MediaAssetInput): Promise<string | null> {
+async function waitForAssetStoreHydrated(): Promise<boolean> {
     if (!useAssetStore.getState().hydrated) {
         await new Promise<void>((resolve) => {
             if (useAssetStore.getState().hydrated || useAssetStore.getState().loadError) { resolve(); return; }
@@ -108,20 +99,65 @@ async function registerMediaAssetOnce(input: MediaAssetInput): Promise<string | 
             if (useAssetStore.getState().hydrated || useAssetStore.getState().loadError) { unsubscribe(); resolve(); }
         });
     }
-    if (!useAssetStore.getState().hydrated) return null;
-    const existing = useAssetStore.getState().assets.find((asset) => sameMediaAsset(asset, input));
-    if (existing) return existing.id;
-    const common = {
-        title: input.title?.trim() || (input.kind === "image" ? "画布图片" : input.kind === "video" ? "画布视频" : "画布音频"),
-        coverUrl: "", source: input.source ?? "上传",
-        ...(input.folderId && { folderId: input.folderId }),
-        ...(input.metadata && { metadata: input.metadata }),
-    };
-    const asset: GeneratedAsset = input.kind === "image"
-        ? { ...common, kind: "image", data: { storageKey: input.storageKey, dataUrl: input.url, width: input.width, height: input.height, bytes: input.bytes, mimeType: input.mimeType } }
-        : { ...common, kind: input.kind, data: { storageKey: input.storageKey, url: input.url, width: input.width, height: input.height, bytes: input.bytes, mimeType: input.mimeType } };
-    if (!await saveGeneratedAsset(asset)) return null;
-    return useAssetStore.getState().assets.find((item) => sameMediaAsset(item, input))?.id ?? null;
+    return useAssetStore.getState().hydrated;
+}
+
+function registerAssetOnce(key: string, worker: () => Promise<AssetRegistrationResult>): Promise<AssetRegistrationResult> {
+    const pending = registeringAssets.get(key);
+    if (pending) return pending;
+    const task = worker().finally(() => {
+        if (registeringAssets.get(key) === task) registeringAssets.delete(key);
+    });
+    registeringAssets.set(key, task);
+    return task;
+}
+
+/** 登记媒体资产并告知是否为新建（按 storageKey 或 url 去重）。 */
+export function registerMediaAssetWithStatus(input: MediaAssetInput): Promise<AssetRegistrationResult> {
+    if (!input.storageKey && !input.url) return Promise.resolve({ id: null, created: false });
+    return registerAssetOnce(`${input.kind}:${input.storageKey ?? input.url}`, async () => {
+        if (!await waitForAssetStoreHydrated()) return { id: null, created: false };
+        const existing = findMatchingMediaAsset(useAssetStore.getState().assets, input);
+        if (existing) return { id: existing.id, created: false };
+        const common = {
+            title: input.title?.trim() || (input.kind === "image" ? "画布图片" : input.kind === "video" ? "画布视频" : "画布音频"),
+            coverUrl: "", source: input.source ?? "上传",
+            ...(input.folderId && { folderId: input.folderId }),
+            ...(input.metadata && { metadata: input.metadata }),
+        };
+        const asset: GeneratedAsset = input.kind === "image"
+            ? { ...common, kind: "image", data: { storageKey: input.storageKey, dataUrl: input.url, width: input.width, height: input.height, bytes: input.bytes, mimeType: input.mimeType } }
+            : { ...common, kind: input.kind, data: { storageKey: input.storageKey, url: input.url, width: input.width, height: input.height, bytes: input.bytes, mimeType: input.mimeType } };
+        if (!await saveGeneratedAsset(asset)) return { id: null, created: false };
+        const saved = findMatchingMediaAsset(useAssetStore.getState().assets, input);
+        return { id: saved?.id ?? null, created: Boolean(saved) };
+    });
+}
+
+/** 登记文本资产并按完整内容去重。 */
+export function registerTextAssetWithStatus(input: TextAssetInput): Promise<AssetRegistrationResult> {
+    if (!input.content) return Promise.resolve({ id: null, created: false });
+    return registerAssetOnce(`text:${input.content}`, async () => {
+        if (!await waitForAssetStoreHydrated()) return { id: null, created: false };
+        const existing = findMatchingTextAsset(useAssetStore.getState().assets, input.content);
+        if (existing) return { id: existing.id, created: false };
+        const id = useAssetStore.getState().addAsset({
+            kind: "text",
+            title: input.title?.trim() || "画布文本",
+            coverUrl: "",
+            source: input.source ?? "Canvas",
+            ...(input.folderId && { folderId: input.folderId }),
+            ...(input.metadata && { metadata: input.metadata }),
+            data: { content: input.content },
+        });
+        await flushAssetWrites();
+        return { id, created: true };
+    });
+}
+
+/** 上传或生成得到的新文件自动进默认文件夹；同一原件只登记一条资产。 */
+export function registerMediaAsset(input: MediaAssetInput): Promise<string | null> {
+    return registerMediaAssetWithStatus(input).then((result) => result.id);
 }
 
 function assertAssetsLoaded() {

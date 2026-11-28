@@ -1,4 +1,5 @@
 import { network } from "@workbench/services/network/runtime";
+import { resolveModelApiBaseUrl } from "@infinite-canvas/model-runtime/script";
 import { ToolLoopAgent, wrapLanguageModel, type ModelMessage } from "ai";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
@@ -78,12 +79,10 @@ function forwardReasoning(response: Response, onDelta: (text: string) => void) {
  */
 export async function runTextAgent(protocol: TextAgentProtocol, args: RunPluginArgs, settings: TextAgentSettings = {}): Promise<TextAgentResult> {
     const { config, signal } = args;
-    const address = new URL(config.baseUrl);
     const version = protocol === "gemini" ? "v1beta" : "v1";
-    if (!/\/v1(?:beta)?\/?$/.test(address.pathname)) address.pathname += `${address.pathname.endsWith("/") ? "" : "/"}${version}`;
     const options = {
         apiKey: config.apiKey,
-        baseURL: address.href.replace(/\/$/, ""),
+        baseURL: resolveModelApiBaseUrl(config.baseUrl, version),
         fetch: async (url: RequestInfo | URL, init?: RequestInit) => {
             const response = await models.fetchText(config, protocol, String(url), init);
             return (protocol === "chat-completions" || protocol === "responses") && args.onReasoningDelta ? forwardReasoning(response, args.onReasoningDelta) : response;

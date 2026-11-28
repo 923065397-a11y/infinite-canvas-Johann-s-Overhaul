@@ -12,6 +12,11 @@ export function createHttpStorageInspection(): StorageInspectionAdapter {
             signal?.throwIfAborted();
             return result;
         },
+        async allReferences(resourceCollection, signal) {
+            const result = await (await requestStorage(`/api/storage-inspection/${encodeURIComponent(resourceCollection)}/references`, { signal })).json();
+            signal?.throwIfAborted();
+            return result;
+        },
         async read(category, key) {
             const binary = category === "images" || category === "media";
             const response = await requestStorage(`/api/${binary ? "assets" : "storage"}/${encodeURIComponent(category)}/${encodeURIComponent(key)}`);

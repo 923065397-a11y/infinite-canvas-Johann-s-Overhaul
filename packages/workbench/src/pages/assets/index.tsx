@@ -8,8 +8,10 @@ import { Button as AssetButton } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infinite-canvas/plugin-sdk/ui/select";
 import { ListEmpty } from "@workbench/components/ui/list-empty";
+import { AssetContextMenuView, type AssetContextMenuItem } from "./asset-context-menu";
 import { AssetEditor } from "./asset-editor";
 import { AssetDialog } from "./asset-dialog";
+import { LocalGalleryTab } from "./local-gallery-tab";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 
 import { useCopyText } from "@workbench/hooks/use-copy-text";
@@ -34,9 +36,10 @@ type AssetMenuTarget =
     | { kind: "folder"; folder: AssetFolder }
     | { kind: "asset"; asset: Asset };
 type AssetContextMenu = { x: number; y: number } & AssetMenuTarget;
-type ContextMenuItem = { label: string; run: () => void; danger?: boolean } | { separator: true };
+type AssetsPageTab = "assets" | "gallery";
 
 export default function AssetsPage() {
+    const [activeTab, setActiveTab] = useState<AssetsPageTab>("assets");
     const deleteDescription = useId();
     const copyText = useCopyText();
     const uploadInputRef = useRef<HTMLInputElement>(null);
@@ -333,7 +336,7 @@ export default function AssetsPage() {
         } finally { if (!signal.aborted) setSavingDeletion(false); }
     };
 
-    const assetMenuItems = (asset: Asset): ContextMenuItem[] => [
+    const assetMenuItems = (asset: Asset): AssetContextMenuItem[] => [
         { label: "查看", run: () => setPreviewAsset(asset) },
         { label: "编辑", run: () => openForm(asset) },
         { label: "移动到…", run: () => setMoving({ kind: "asset", asset }) },
@@ -344,7 +347,7 @@ export default function AssetsPage() {
         { label: "删除", run: () => setDeletion({ asset, accepted: false }), danger: true },
     ];
 
-    const contextMenuItems = (menu: AssetContextMenu): ContextMenuItem[] => {
+    const contextMenuItems = (menu: AssetContextMenu): AssetContextMenuItem[] => {
         if (menu.kind === "blank") return [
             { label: "新建文件夹", run: () => setFolderDialog({ mode: "create", parentId: currentFolder === allAssetsFolderId ? null : currentFolder }) },
             { label: "导入资产", run: () => uploadInputRef.current?.click() },
@@ -358,16 +361,41 @@ export default function AssetsPage() {
         return assetMenuItems(menu.asset);
     };
 
+    const switchTab = (next: AssetsPageTab) => {
+        setContextMenu(null);
+        if (next === activeTab) return;
+        setActiveTab(next);
+    };
+
+    const tabSwitcher = (
+        <div role="tablist" aria-label="资产与图库切换" className="asset-view-tabs">
+            <button type="button" role="tab" aria-selected={activeTab === "assets"}
+                className={`asset-view-tab${activeTab === "assets" ? " is-active" : ""}`}
+                onClick={() => switchTab("assets")}>
+                我的资产
+            </button>
+            <button type="button" role="tab" aria-selected={activeTab === "gallery"}
+                className={`asset-view-tab${activeTab === "gallery" ? " is-active" : ""}`}
+                onClick={() => switchTab("gallery")}>
+                本地图库
+            </button>
+        </div>
+    );
+
     return (
         <div className="flex h-full flex-col overflow-hidden bg-background text-stone-900 dark:text-stone-100">
             <main className="min-h-0 flex-1 overflow-y-auto bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] px-6 py-6 [background-size:16px_16px] dark:bg-[radial-gradient(rgba(245,245,244,.14)_1px,transparent_1px)]"
                 onContextMenu={(event) => {
+                    if (activeTab !== "assets") return;
                     if (event.target instanceof Element && event.target.closest("header, [data-asset-card], [data-folder-card]")) return;
                     openContextMenu(event, { kind: "blank" });
                 }}>
+                {activeTab === "gallery" ? (
+                    <LocalGalleryTab tabSwitcher={tabSwitcher} />
+                ) : (
                 <div className="mx-auto w-full max-w-[1600px]">
                     <header className="asset-toolbar">
-                        <h1 className="asset-toolbar-title">我的资产</h1>
+                        {tabSwitcher}
 
                         <label className="asset-toolbar-search">
                             <Search aria-hidden className="size-4 shrink-0 text-(--asset-secondary)" />
@@ -445,9 +473,10 @@ export default function AssetsPage() {
                         {hasMoreAssets ? <div ref={loadMoreRef} aria-hidden className="h-8" /> : null}
                     </div>
                 </div>
+                )}
             </main>
 
-            {contextMenu && <AssetContextMenuView menu={contextMenu} items={contextMenuItems(contextMenu)} onClose={() => setContextMenu(null)} />}
+            {activeTab === "assets" && contextMenu && <AssetContextMenuView x={contextMenu.x} y={contextMenu.y} items={contextMenuItems(contextMenu)} onClose={() => setContextMenu(null)} />}
 
             {editor && <AssetEditor asset={editor.asset} trigger={editor.trigger} onClosed={() => setEditor((current) => current === editor ? null : current)} />}
 
@@ -505,7 +534,7 @@ function AssetCard({ asset, selecting, selected, onSelect, onOpen, menuItems, on
     selected: boolean;
     onSelect: () => void;
     onOpen: () => void;
-    menuItems: ContextMenuItem[];
+    menuItems: AssetContextMenuItem[];
     onContextMenu: (event: ReactMouseEvent<HTMLElement>) => void;
 }) {
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
@@ -638,28 +667,4 @@ function folderErrorMessage(error: unknown) {
     if (code === "ASSET_FOLDER_MISSING") return "目标文件夹已不存在，请刷新后重试。";
     if (code === "ASSET_FOLDER_DEFAULT") return "默认素材文件夹不能删除。";
     return "文件夹操作失败，请重试。";
-}
-
-function AssetContextMenuView({ menu, items, onClose }: { menu: AssetContextMenu; items: ContextMenuItem[]; onClose: () => void }) {
-    const menuRef = useRef<HTMLDivElement>(null);
-    useEffect(() => {
-        const close = () => onClose();
-        const keydown = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
-        window.addEventListener("pointerdown", close);
-        window.addEventListener("blur", close);
-        window.addEventListener("keydown", keydown);
-        window.addEventListener("scroll", close, true);
-        menuRef.current?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
-        return () => {
-            window.removeEventListener("pointerdown", close);
-            window.removeEventListener("blur", close);
-            window.removeEventListener("keydown", keydown);
-            window.removeEventListener("scroll", close, true);
-        };
-    }, [onClose]);
-    return <div ref={menuRef} role="menu" className="asset-context-menu" style={{ left: menu.x, top: menu.y }} onPointerDown={(event) => event.stopPropagation()}>
-        {items.map((item, index) => "separator" in item
-            ? <div key={`separator-${index}`} role="separator" className="asset-context-menu-separator" />
-            : <button key={item.label} type="button" role="menuitem" className={item.danger ? "asset-context-menu-danger" : undefined} onClick={() => { onClose(); item.run(); }}>{item.label}</button>)}
-    </div>;
 }

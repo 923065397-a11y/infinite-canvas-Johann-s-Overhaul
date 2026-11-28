@@ -199,6 +199,42 @@ const fixtures: Fixture[] = [
         ],
     },
     {
+        id: "seedream-image",
+        cases: [
+            {
+                name: "文生图字段与 Base64 结果",
+                input: { model: "doubao-seedream-5-0-260128" },
+                steps: [{
+                    method: "post", url: root + "/v1/images/generations", headers: bearer,
+                    data: {
+                        model: "doubao-seedream-5-0-260128",
+                        prompt: "测试提示词",
+                        response_format: "b64_json",
+                        size: "1024x1024",
+                    },
+                    response: { data: [{ b64_json: "AA==" }] },
+                }],
+                result: [imageData],
+            },
+            {
+                name: "多参考图 JSON 直传与本地资源转换",
+                input: { model: "doubao-seedream-5-0-260128", images: [imageUrl, "blob:image"], options: { size: "512x512" } },
+                steps: [{
+                    method: "post", url: root + "/v1/images/generations", headers: bearer,
+                    data: {
+                        model: "doubao-seedream-5-0-260128",
+                        prompt: "测试提示词",
+                        response_format: "b64_json",
+                        size: "960x960",
+                        image: [imageUrl, imageData],
+                    },
+                    response: { data: [{ url: lastImageUrl }] },
+                }],
+                result: [lastImageUrl],
+            },
+        ],
+    },
+    {
         id: "openai-image",
         cases: [{
             name: "文生图字段与 Base64 结果",
